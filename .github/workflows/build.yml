@@ -1,0 +1,91 @@
+name: Build DualGram V4 LoginSafe
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Theos
+        uses: waruhachi/theos-action@v2.4.6
+        with:
+          libgcuniversal: 'false'
+          altlist: 'false'
+
+      - name: Patch Beegram and RyukGram into managed dylibs
+        run: |
+          mkdir -p output
+          python3 scripts/patch_managed_dylib.py InputTweaks/Beegram.original.dylib output/Beegram.dylib
+          python3 scripts/patch_managed_dylib.py InputTweaks/RyukGram.original.dylib output/RyukGram.dylib
+          echo "Beegram initializer sections after patch:"
+          otool -l output/Beegram.dylib | grep -A8 -E '__mod_init_func' || true
+          echo "RyukGram initializer sections after patch:"
+          otool -l output/RyukGram.dylib | grep -A8 -E '__init_offsets|__dg_nlclslist' || true
+
+      - name: Build manager dylib
+        run: |
+          make clean
+          make FINALPACKAGE=1
+          MANAGER=$(find .theos -type f -name 'DualGramManager.dylib' ! -path '*dSYM*' | head -n 1)
+          test -n "$MANAGER"
+          cp "$MANAGER" output/DualGramManager.dylib
+          file output/DualGramManager.dylib
+          file output/Beegram.dylib
+          file output/RyukGram.dylib
+
+      - name: Verify all outputs are Mach-O dylibs
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          for f in output/DualGramManager.dylib output/Beegram.dylib output/RyukGram.dylib; do
+            echo "========================================"
+            echo "Verifying: $f"
+            file "$f"
+
+            # Do not depend on the exact wording/order printed by macOS `file`.
+            # Verify architecture and Mach-O file type with Apple's own tools.
+            ARCHS="$(lipo -archs "$f")"
+            echo "Architectures: $ARCHS"
+            echo "$ARCHS" | tr ' ' '\n' | grep -qx 'arm64'
+
+            echo "Mach-O header:"
+            otool -hv "$f"
+            otool -hv "$f" | grep -qE '(^|[[:space:]])DYLIB([[:space:]]|$)'
+
+            echo "OK: $f is an arm64 Mach-O dylib"
+          done
+
+          shasum -a 256 output/DualGramManager.dylib output/Beegram.dylib output/RyukGram.dylib > output/SHA256SUMS.txt
+          cat output/SHA256SUMS.txt
+
+      - name: Upload Feather files
+        uses: actions/upload-artifact@v4
+        with:
+          name: DualGram-Feather-V4-LoginSafe
+          path: |
+            output/DualGramManager.dylib
+            output/Beegram.dylib
+            output/RyukGram.dylib
+            output/SHA256SUMS.txt
+
+      - name: Publish direct files in Release
+        if: github.event_name == 'workflow_dispatch'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: DualGram V4 LoginSafe Build ${{ github.run_number }}
+          prerelease: true
+          files: |
+            output/DualGramManager.dylib
+            output/Beegram.dylib
+            output/RyukGram.dylib
+            output/SHA256SUMS.txt
