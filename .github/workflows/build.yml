@@ -2,8 +2,6 @@ name: Build DualGram V4 LoginSafe
 
 on:
   workflow_dispatch:
-  push:
-    branches: [ main ]
 
 permissions:
   contents: write
